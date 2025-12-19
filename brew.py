@@ -74,6 +74,8 @@ class Brew(dotbot.Plugin):
     def _install_bundle(self, brew_files):
         cwd = self._context.base_directory()
         log = self._log
+
+        # Install all Brewfiles
         with open(os.devnull, 'w') as devnull:
             stdin = stdout = stderr = devnull
             for f in brew_files:
@@ -84,7 +86,68 @@ class Brew(dotbot.Plugin):
                 if result != 0:
                     log.warning('Failed to install file [%s]' % f)
                     return False
-            return True
+
+        # Cleanup: merge all Brewfiles and remove unlisted packages
+        log.info("Running Homebrew cleanup...")
+        merged_brewfile = self._merge_brewfiles(brew_files)
+
+        try:
+            self._cleanup_homebrew(merged_brewfile)
+        finally:
+            # Clean up temporary merged file
+            if os.path.exists(merged_brewfile):
+                os.remove(merged_brewfile)
+
+        return True
+
+    def _merge_brewfiles(self, brew_files):
+        """Merge multiple Brewfiles into a single temporary file."""
+        cwd = self._context.base_directory()
+        merged_path = os.path.join(cwd, '.Brewfile.merged')
+
+        with open(merged_path, 'w') as merged_file:
+            for f in brew_files:
+                brewfile_path = os.path.join(cwd, f)
+                if os.path.exists(brewfile_path):
+                    with open(brewfile_path, 'r') as source:
+                        merged_file.write(f"# From {f}\n")
+                        merged_file.write(source.read())
+                        merged_file.write("\n\n")
+
+        return merged_path
+
+    def _cleanup_homebrew(self, merged_brewfile):
+        """Run comprehensive Homebrew cleanup with visible output."""
+        cwd = self._context.base_directory()
+        log = self._log
+
+        # 1. Show what will be removed (dry-run)
+        log.info("Checking for packages to remove...")
+        cmd = f"brew bundle cleanup --file={merged_brewfile}"
+        subprocess.call(cmd, shell=True, cwd=cwd)
+
+        # 2. Remove packages not in Brewfile
+        log.info("Removing packages not in Brewfile(s)...")
+        cmd = f"brew bundle cleanup --force --file={merged_brewfile}"
+        result = subprocess.call(cmd, shell=True, cwd=cwd)
+        if result != 0:
+            log.warning('Brewfile cleanup encountered issues')
+
+        # 3. Remove orphaned dependencies
+        log.info("Removing orphaned dependencies...")
+        cmd = "brew autoremove"
+        result = subprocess.call(cmd, shell=True, cwd=cwd)
+        if result != 0:
+            log.warning('Autoremove encountered issues')
+
+        # 4. Clean Homebrew cache
+        log.info("Cleaning Homebrew cache...")
+        cmd = "brew cleanup"
+        result = subprocess.call(cmd, shell=True, cwd=cwd)
+        if result != 0:
+            log.warning('Cache cleanup encountered issues')
+
+        return True
 
     def _bootstrap(self, cmd):
         with open(os.devnull, 'w') as devnull:
